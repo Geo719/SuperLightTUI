@@ -1622,10 +1622,9 @@ impl<'a> ContainerBuilder<'a> {
     ///
     /// Marks this container as a shrink participant. When the parent
     /// row / column overflows (its children's combined width or height
-    /// exceeds available space), shrink-flagged children scale their
-    /// fixed sizes by `available / fixed_total` (CSS `flex-shrink`-style).
-    /// Children without `.shrink()` keep their historic
-    /// overflow-by-design size and clip naturally.
+    /// exceeds available space), children without `.shrink()` keep their
+    /// historic overflow-by-design size, and the shrink-flagged ones share
+    /// the space that is left in proportion to their sizes.
     ///
     /// Default for every container is `false` — opt in per child.
     /// Equivalent to CSS `flex-shrink: 1` (vs the SLT default of `0`).
@@ -1635,7 +1634,7 @@ impl<'a> ContainerBuilder<'a> {
     ///
     /// Two siblings with combined fixed width `60` placed inside a
     /// `40`-cell row. Without `.shrink()`, the row overflows; with
-    /// `.shrink()` on both, each scales to `40 * 30/60 = 20`:
+    /// `.shrink()` on both, each gets `40 * 30/60 = 20`:
     ///
     /// ```no_run
     /// # slt::run(|ui: &mut slt::Context| {
@@ -1658,7 +1657,9 @@ impl<'a> ContainerBuilder<'a> {
     /// Only fixed-width children with `grow == 0` participate. Grow
     /// children already absorb leftover space and ignore the shrink
     /// flag. Mixing shrink and non-shrink siblings is supported — only
-    /// the flagged ones contribute to the shrink budget.
+    /// the flagged ones contribute to the shrink budget. A declared `.w(n)`
+    /// / `.h(n)` is the size to shrink from; `.min_w(n)` / `.min_h(n)` is a
+    /// limit the child does not shrink below.
     pub fn shrink(mut self) -> Self {
         self.shrink_flag = true;
         self

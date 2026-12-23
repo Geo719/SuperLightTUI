@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `.shrink()` gives the sizes its documentation describes. A child with
+  `.w(n)` / `.h(n)` now shrinks (it kept its size), siblings without
+  `.shrink()` are subtracted before the rest is shared, a child larger than
+  the line is no longer reduced twice, and no cell is left over from
+  rounding. `.min_w(n)` / `.min_h(n)` stay a lower limit. Rows and columns
+  that overflowed with a shrinking child in them change size.
+
 ### Docs
 
 - The terminal compatibility guide shows how to get Kitty graphics in

@@ -548,6 +548,140 @@ fn layout_row(node: &mut LayoutNode, area: Rect, depth: usize) {
     }
 }
 
+/// Main-axis sizes for the `.shrink()` children of a line that overflows
+/// (#161), like CSS `flex-shrink: 1`.
+///
+/// Siblings that cannot shrink keep their size. The shrinking children share
+/// what is left in proportion to their base sizes, and none goes below its
+/// explicit minimum; what such a child does not give up, the others do.
+struct ShrinkPlan {
+    /// Space and total base size of the children above their minimum. The
+    /// quotient decides which children stay at the minimum.
+    ratio: (u64, u64),
+    /// Base size of the children above their minimum sized so far. Sizes are
+    /// differences of rounded positions, so each child is within one cell of
+    /// its exact share and the shrunk line fills the space.
+    sized: u64,
+}
+
+impl ShrinkPlan {
+    /// `None` when the line fits or none of its children can shrink.
+    fn new(
+        children: &[LayoutNode],
+        bases: &U32Stack,
+        available: u32,
+        minimum: fn(&LayoutNode) -> u32,
+    ) -> Option<Self> {
+        let (mut rigid, mut total) = (0u64, 0u64);
+        for (child, base) in children.iter().zip(bases.iter()) {
+            if can_shrink(child) {
+                total += u64::from(base);
+            } else if child.grow == 0 {
+                rigid += u64::from(base);
+            }
+        }
+        if total == 0 || rigid + total <= u64::from(available) {
+            return None;
+        }
+        let space = u64::from(available).saturating_sub(rigid);
+        let mut ratio = (space, total);
+        // Holding a child at its minimum leaves less for the others, which
+        // can push another one to its minimum. Each round holds at least one
+        // more child, or ends the loop.
+        loop {
+            let mut next = (space, total);
+            for (child, base) in children.iter().zip(bases.iter()) {
+                let minimum = minimum(child).min(base);
+                if can_shrink(child) && Self::at_minimum(ratio, base, minimum) {
+                    next.0 = next.0.saturating_sub(u64::from(minimum));
+                    next.1 -= u64::from(base);
+                }
+            }
+            if next.1 == ratio.1 {
+                return Some(Self { ratio, sized: 0 });
+            }
+            ratio = next;
+        }
+    }
+
+    fn at_minimum((space, total): (u64, u64), base: u32, minimum: u32) -> bool {
+        total == 0 || u128::from(space) * u128::from(base) < u128::from(minimum) * u128::from(total)
+    }
+
+    /// Size of the next shrinking child, in child order.
+    fn next_size(&mut self, base: u32, minimum: u32) -> u32 {
+        let minimum = minimum.min(base);
+        if Self::at_minimum(self.ratio, base, minimum) {
+            return minimum;
+        }
+        let (space, total) = self.ratio;
+        let position = |sized: u64| u128::from(space) * u128::from(sized) / u128::from(total);
+        let start = position(self.sized);
+        self.sized += u64::from(base);
+        // Not above `base`, as the space is smaller than the total.
+        (position(self.sized) - start) as u32
+    }
+}
+
+/// Grow children take leftover space instead and ignore `.shrink()`.
+fn can_shrink(child: &LayoutNode) -> bool {
+    child.shrink && child.grow == 0
+}
+
+/// Outer width below which a child does not shrink: `.min_w(n)`. An exact
+/// `.w(n)` is the size to shrink from, not a minimum.
+fn shrink_min_width(child: &LayoutNode) -> u32 {
+    match child.constraints.width {
+        WidthSpec::MinMax { min, .. } if min > 0 => min.saturating_add(child.margin_horizontal()),
+        _ => 0,
+    }
+}
+
+/// Height counterpart of [`shrink_min_width`].
+fn shrink_min_height(child: &LayoutNode) -> u32 {
+    match child.constraints.height {
+        HeightSpec::MinMax { min, .. } if min > 0 => min.saturating_add(child.margin_vertical()),
+        _ => 0,
+    }
+}
+
+/// Replace an exact `.w(n)` by the smaller width a shrinking child was given.
+/// The exact width is also a minimum, so sizing the child would undo the
+/// shrink. Returns the constraints to put back with [`restore_constraints`].
+fn apply_shrunk_width(child: &mut LayoutNode, outer: u32) -> Option<Constraints> {
+    let width = outer.saturating_sub(child.margin_horizontal());
+    let declared = child.constraints;
+    match declared.width {
+        WidthSpec::Fixed(n) if can_shrink(child) && width < n => {
+            child.constraints.width = WidthSpec::Fixed(width);
+            child.invalidate_size_cache();
+            Some(declared)
+        }
+        _ => None,
+    }
+}
+
+/// Height counterpart of [`apply_shrunk_width`].
+fn apply_shrunk_height(child: &mut LayoutNode, outer: u32) -> Option<Constraints> {
+    let height = outer.saturating_sub(child.margin_vertical());
+    let declared = child.constraints;
+    match declared.height {
+        HeightSpec::Fixed(n) if can_shrink(child) && height < n => {
+            child.constraints.height = HeightSpec::Fixed(height);
+            child.invalidate_size_cache();
+            Some(declared)
+        }
+        _ => None,
+    }
+}
+
+fn restore_constraints(child: &mut LayoutNode, declared: Option<Constraints>) {
+    if let Some(declared) = declared {
+        child.constraints = declared;
+        child.invalidate_size_cache();
+    }
+}
+
 /// Lay out one horizontal line of children within `area`.
 ///
 /// This is the single-line row body extracted from `layout_row` (#258) so
@@ -589,6 +723,7 @@ fn layout_row_line(
     let mut x = area.x.saturating_add(start_offset);
     for (i, child) in children.iter_mut().enumerate() {
         let w = child_widths.get(i);
+        let declared = apply_shrunk_width(child, w);
         let child_cross_align = child.align_self.unwrap_or(align);
         let child_outer_h = match child_cross_align {
             Align::Start => area.height,
@@ -603,6 +738,7 @@ fn layout_row_line(
             Rect::new(child_x, child_y, child_w, child_h),
             depth + 1,
         );
+        restore_constraints(child, declared);
         let child_total_h = child.size.1.saturating_add(child.margin_vertical());
         let y_offset = match child_cross_align {
             Align::Start => 0,
@@ -656,31 +792,10 @@ pub(super) fn row_widths(children: &[LayoutNode], width: u32, gap: i32) -> U32St
         }
     }
 
-    // Opt-in proportional flex-shrink (#161). When the row's fixed children
-    // overflow the available width, scale shrink-flagged children by
-    // `available / fixed_width` so the row no longer overflows. Children
-    // without `.shrink()` keep the historic overflow-by-design behavior.
-    //
-    // Only `grow == 0` children participate (grow children consume
-    // leftover, not fixed). The scale factor follows the spec in #161:
-    // `min(available, shrink_total) / fixed_width`. With #258 the shrink base
-    // is the flex-basis (else min_width), so shrink scales from `basis`.
-    let shrink_scale: Option<f64> = if fixed_width > available && available > 0 {
-        let shrink_total: u32 = children
-            .iter()
-            .zip(base_widths.iter())
-            .filter(|(c, _)| c.shrink && c.grow == 0)
-            .map(|(_, bw)| bw)
-            .fold(0u32, u32::saturating_add);
-        if shrink_total > 0 {
-            let numerator = (available as f64).min(shrink_total as f64);
-            Some(numerator / fixed_width as f64)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    // Opt-in proportional flex-shrink (#161). Children without `.shrink()`
+    // keep the historic overflow-by-design behavior. With #258 the shrink
+    // base is the flex-basis (else min_width), so shrink scales from `basis`.
+    let mut shrink = ShrinkPlan::new(children, &base_widths, available, shrink_min_width);
 
     // Free space distributed by `grow` is what remains after both the fixed
     // children's bases *and* the grow children's explicit bases are reserved.
@@ -702,10 +817,10 @@ pub(super) fn row_widths(children: &[LayoutNode], width: u32, gap: i32) -> U32St
             // explicit basis this adds 0, preserving the historic pure-share.
             child.flex_basis().unwrap_or(0).saturating_add(share)
         } else {
-            let raw = base_widths.get(i).min(available);
-            match shrink_scale {
-                Some(scale) if child.shrink => ((raw as f64) * scale).floor() as u32,
-                _ => raw,
+            let base = base_widths.get(i);
+            match &mut shrink {
+                Some(plan) if child.shrink => plan.next_size(base, shrink_min_width(child)),
+                _ => base.min(available),
             }
         };
         child_widths.push(w);
@@ -719,7 +834,12 @@ pub(super) fn row_line_height(children: &mut [LayoutNode], width: u32, gap: i32)
     children
         .iter_mut()
         .zip(widths.iter())
-        .map(|(child, width)| child.min_height_for_width(width))
+        .map(|(child, width)| {
+            let declared = apply_shrunk_width(child, width);
+            let height = child.min_height_for_width(width);
+            restore_constraints(child, declared);
+            height
+        })
         .max()
         .unwrap_or(0)
 }
@@ -828,25 +948,8 @@ fn layout_column(node: &mut LayoutNode, area: Rect, depth: usize) {
         }
     }
 
-    // Opt-in proportional flex-shrink (#161). Cross-axis sibling of the
-    // `layout_row` block above — same scale formula on the height axis.
-    let shrink_scale: Option<f64> = if fixed_height > available && available > 0 {
-        let shrink_total: u32 = node
-            .children
-            .iter()
-            .zip(min_heights.iter())
-            .filter(|(c, _)| c.shrink && c.grow == 0)
-            .map(|(_, mh)| mh)
-            .fold(0u32, u32::saturating_add);
-        if shrink_total > 0 {
-            let numerator = (available as f64).min(shrink_total as f64);
-            Some(numerator / fixed_height as f64)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    // Opt-in proportional flex-shrink (#161), on the height axis.
+    let mut shrink = ShrinkPlan::new(&node.children, &min_heights, available, shrink_min_height);
 
     let mut flex_space = available.saturating_sub(fixed_height);
     let mut remaining_grow = total_grow;
@@ -862,10 +965,10 @@ fn layout_column(node: &mut LayoutNode, area: Rect, depth: usize) {
             remaining_grow = remaining_grow.saturating_sub(child.grow as u32);
             share
         } else {
-            let raw = min_heights.get(i).min(available);
-            match shrink_scale {
-                Some(scale) if child.shrink => ((raw as f64) * scale).floor() as u32,
-                _ => raw,
+            let base = min_heights.get(i);
+            match &mut shrink {
+                Some(plan) if child.shrink => plan.next_size(base, shrink_min_height(child)),
+                _ => base.min(available),
             }
         };
         child_heights.push(h);
@@ -878,6 +981,7 @@ fn layout_column(node: &mut LayoutNode, area: Rect, depth: usize) {
     let mut y = area.y.saturating_add(start_offset);
     for (i, child) in node.children.iter_mut().enumerate() {
         let h = child_heights.get(i);
+        let declared = apply_shrunk_height(child, h);
         let child_cross_align = child.align_self.unwrap_or(node.align);
         let child_outer_w = child.column_outer_width(area.width, node.align);
         let child_x = area.x.saturating_add(child.margin.left);
@@ -889,6 +993,7 @@ fn layout_column(node: &mut LayoutNode, area: Rect, depth: usize) {
             Rect::new(child_x, child_y, child_w, child_h),
             depth + 1,
         );
+        restore_constraints(child, declared);
         let child_total_w = child.size.0.saturating_add(child.margin_horizontal());
         let x_offset = match child_cross_align {
             Align::Start => 0,

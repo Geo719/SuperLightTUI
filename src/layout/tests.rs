@@ -1622,6 +1622,131 @@ fn flex_shrink_mixed_only_flagged_scale() {
     assert_eq!(row.children[1].size.0, 20);
 }
 
+/// Lay out one line of boxes, each `(text size, constraints, shrink)`, in
+/// `area` and return their sizes along `direction`. The text size is the
+/// line width in a row and the number of lines in a column.
+fn shrink_line_sizes(
+    direction: Direction,
+    area: (u32, u32),
+    boxes: &[(usize, Constraints, bool)],
+) -> Vec<u32> {
+    let container = |direction, constraints| {
+        Command::BeginContainer(BeginContainerArgs {
+            direction,
+            gap: 0,
+            align: Align::Start,
+            align_self: None,
+            justify: Justify::Start,
+            border: None,
+            border_sides: BorderSides::all(),
+            border_style: Style::new(),
+            bg_color: None,
+            padding: Padding::default(),
+            margin: Margin::default(),
+            constraints,
+            title: None,
+            grow: 0,
+            group_name: None,
+        })
+    };
+    let row = direction == Direction::Row;
+    let bounds = Constraints::default().w(area.0).h(area.1);
+    let mut commands = vec![container(direction, bounds)];
+    for &(size, constraints, shrink) in boxes {
+        if shrink {
+            commands.push(Command::ShrinkMarker);
+        }
+        commands.push(container(Direction::Column, constraints));
+        let (width, lines) = if row { (size, 1) } else { (1, size) };
+        for _ in 0..lines {
+            commands.push(Command::Text {
+                content: "x".repeat(width),
+                cursor_offset: None,
+                cursor_masked: false,
+                style: Style::new(),
+                grow: 0,
+                align: Align::Start,
+                wrap: false,
+                truncate: false,
+                margin: Default::default(),
+                constraints: Default::default(),
+            });
+        }
+        commands.push(Command::EndContainer);
+    }
+    commands.push(Command::EndContainer);
+    let mut tree = build_tree(&mut commands);
+    compute(&mut tree, crate::rect::Rect::new(0, 0, area.0, area.1));
+    tree.children[0]
+        .children
+        .iter()
+        .map(|child| if row { child.size.0 } else { child.size.1 })
+        .collect()
+}
+
+#[test]
+fn flex_shrink_applies_to_declared_sizes() {
+    // The example in the docs of `ContainerBuilder::shrink`.
+    let w30 = Constraints::default().w(30);
+    let row = |boxes: &[_]| shrink_line_sizes(Direction::Row, (40, 1), boxes);
+    assert_eq!(row(&[(4, w30, true), (4, w30, true)]), [20, 20]);
+    assert_eq!(row(&[(4, w30, true), (4, w30, false)]), [10, 30]);
+    let h10 = Constraints::default().h(10);
+    let column = |boxes: &[_]| shrink_line_sizes(Direction::Column, (5, 12), boxes);
+    assert_eq!(column(&[(1, h10, true), (1, h10, true)]), [6, 6]);
+    assert_eq!(column(&[(1, h10, true), (1, h10, false)]), [2, 10]);
+}
+
+#[test]
+fn flex_shrink_fills_the_space_left_by_rigid_siblings() {
+    let auto = Constraints::default();
+    let row = |width, boxes: &[_]| shrink_line_sizes(Direction::Row, (width, 1), boxes);
+    assert_eq!(row(100, &[(60, auto, false), (60, auto, true)]), [60, 40]);
+    assert_eq!(row(40, &[(10, auto, false), (80, auto, true)]), [10, 30]);
+    // A child larger than the line shrinks once, not twice.
+    assert_eq!(row(40, &[(80, auto, true)]), [40]);
+    // Rounding leaves no cell unused.
+    assert_eq!(row(50, &[(20, auto, true); 3]), [16, 17, 17]);
+    let column = |boxes: &[_]| shrink_line_sizes(Direction::Column, (5, 20), boxes);
+    assert_eq!(column(&[(1, auto, false), (40, auto, true)]), [1, 19]);
+}
+
+#[test]
+fn flex_shrink_measures_wrapped_text_at_the_shrunk_width() {
+    // 29 columns of text take one line at `.w(30)` and two at 20 columns.
+    let mut backend = crate::TestBackend::new(40, 6);
+    let mut below = 0;
+    for _ in 0..2 {
+        backend.render(|ui| {
+            let _ = ui.row(|ui| {
+                for _ in 0..2 {
+                    let _ = ui.container().w(30).shrink().col(|ui| {
+                        ui.text("word word word word word word").wrap();
+                    });
+                }
+            });
+            let next = ui.container().col(|ui| {
+                ui.text("below");
+            });
+            below = next.rect.y;
+        });
+    }
+    assert_eq!(below, 2);
+}
+
+#[test]
+fn flex_shrink_stops_at_the_explicit_minimum() {
+    let auto = Constraints::default();
+    let min = |n| Constraints::default().min_w(n);
+    let row = |width, boxes: &[_]| shrink_line_sizes(Direction::Row, (width, 1), boxes);
+    assert_eq!(row(30, &[(30, min(20), true), (30, auto, true)]), [20, 10]);
+    // Holding the first child at its minimum pushes the second to its own.
+    let boxes = [(30, min(25), true), (30, min(12), true), (30, auto, true)];
+    assert_eq!(row(40, &boxes), [25, 12, 3]);
+    // Minimums that do not fit overflow.
+    assert_eq!(row(30, &[(30, min(20), true); 2]), [20, 20]);
+}
+
 // =====================================================================
 // #258 — flex-wrap (multi-line row) + flex-basis
 // =====================================================================
@@ -1875,7 +2000,7 @@ fn flex_basis_feeds_grow() {
 fn flex_basis_feeds_shrink() {
     // Two children, basis(20), both shrink, in a 30-wide row. The narrow text
     // (5 chars) makes min_width 5, but basis(20) replaces it as the shrink
-    // base: fixed = 40, scale = min(30,40)/40 = 0.75, each → floor(20*0.75) = 15.
+    // base: 30 cells shared by two bases of 20 give 15 each.
     let mut commands: Vec<Command> = Vec::new();
     open_row_cfg(&mut commands, 0, None);
     push_textcol(&mut commands, 5, true, Some(20));
