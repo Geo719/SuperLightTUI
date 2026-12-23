@@ -118,6 +118,7 @@ fn frame_returns_false_after_quit() {
     .unwrap();
 
     assert!(!keep_running);
+    assert_eq!(backend.flush_count, 0, "the frame that quits is not drawn");
 }
 
 #[test]

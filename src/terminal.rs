@@ -399,12 +399,7 @@ impl Terminal {
             0,
             None,
         )?;
-        let staged = self.effects.emit_meta(&mut self.stdout)?;
-
-        self.stdout.flush()?;
-        if let Some(staged) = staged {
-            self.effects.deliver_clipboard(&mut self.stdout, &staged);
-        }
+        self.flush_effects()?;
 
         self.last_flush_changed =
             cells_changed || screen_extras_changed(&self.current, &self.previous);
@@ -413,6 +408,16 @@ impl Terminal {
             self.current.reset_with_bg(bg);
         } else {
             self.current.reset();
+        }
+        Ok(())
+    }
+
+    /// Write the staged metadata, then the clipboard payloads.
+    fn flush_effects(&mut self) -> io::Result<()> {
+        let staged = self.effects.emit_meta(&mut self.stdout)?;
+        self.stdout.flush()?;
+        if let Some(staged) = staged {
+            self.effects.deliver_clipboard(&mut self.stdout, &staged);
         }
         Ok(())
     }
@@ -584,6 +589,10 @@ impl crate::Backend for Terminal {
     fn owns_terminal_session(&self) -> bool {
         true
     }
+
+    fn flush_effects(&mut self) -> io::Result<()> {
+        Terminal::flush_effects(self)
+    }
 }
 
 impl InlineTerminal {
@@ -733,17 +742,22 @@ impl InlineTerminal {
             row_offset,
             Some(fallback_row),
         )?;
-        let staged = self.effects.emit_meta(&mut self.stdout)?;
-
-        self.stdout.flush()?;
-        if let Some(staged) = staged {
-            self.effects.deliver_clipboard(&mut self.stdout, &staged);
-        }
+        self.flush_effects()?;
 
         self.last_flush_changed =
             cells_changed || screen_extras_changed(&self.current, &self.previous);
         std::mem::swap(&mut self.current, &mut self.previous);
         reset_current_buffer(&mut self.current, self.theme_bg);
+        Ok(())
+    }
+
+    /// Write the staged metadata, then the clipboard payloads.
+    fn flush_effects(&mut self) -> io::Result<()> {
+        let staged = self.effects.emit_meta(&mut self.stdout)?;
+        self.stdout.flush()?;
+        if let Some(staged) = staged {
+            self.effects.deliver_clipboard(&mut self.stdout, &staged);
+        }
         Ok(())
     }
 
@@ -990,6 +1004,10 @@ impl crate::Backend for InlineTerminal {
 
     fn owns_terminal_session(&self) -> bool {
         true
+    }
+
+    fn flush_effects(&mut self) -> io::Result<()> {
+        InlineTerminal::flush_effects(self)
     }
 }
 

@@ -679,12 +679,9 @@ pub(crate) fn run_frame(
         terminal_side_effects,
         f,
     );
-    if kernel.should_quit {
-        return Ok(false);
-    }
 
     #[cfg(feature = "crossterm")]
-    if state.selection.active {
+    if state.selection.active && !kernel.should_quit {
         terminal::apply_selection_overlay_in(
             term.buffer_mut(),
             &state.selection,
@@ -742,6 +739,15 @@ pub(crate) fn run_frame(
     }
     // A clipboard status is visible to exactly one frame.
     context::store_clipboard_status(&mut state.named_states, None);
+
+    // The frame that quits is not drawn, but a copy or a `done` status set in
+    // it has no later frame to go out with.
+    if kernel.should_quit {
+        if terminal_side_effects {
+            term.flush_effects()?;
+        }
+        return Ok(false);
+    }
 
     let flush_start = Instant::now();
     term.flush()?;

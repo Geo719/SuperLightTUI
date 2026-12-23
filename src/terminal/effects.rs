@@ -988,6 +988,38 @@ mod tests {
     }
 
     #[test]
+    fn quit_frame_delivers_clipboard_and_status_without_drawing() {
+        let mut term = Terminal::with_sink(20, 2, ColorDepth::TrueColor);
+        let mut state = crate::AppState::new();
+        let config = crate::RunConfig::default();
+        render_frames(&mut term, &mut state, &config, 1, |ui| {
+            ui.set_status(Some(ProgramStatus::new(ProgramState::Working)));
+        });
+        let keep_running = crate::frame_owned(
+            &mut term,
+            &mut state,
+            &config,
+            Vec::new(),
+            &mut |ui: &mut crate::Context| {
+                ui.text("last frame");
+                ui.copy_to_clipboard("hi");
+                ui.set_status(Some(ProgramStatus::new(ProgramState::Done)));
+                ui.quit();
+            },
+        )
+        .unwrap();
+        assert!(!keep_running);
+        let mut expected = Vec::new();
+        write_program_status(&mut expected, Some(&ProgramStatus::new(ProgramState::Done))).unwrap();
+        expected.extend_from_slice(b"\x1b]52;c;aGk=\x1b\\");
+        assert_eq!(term.take_sink_bytes(), expected);
+        assert!(
+            !term.effects.meta.restore_flags().status,
+            "exit must not clear a `done` record"
+        );
+    }
+
+    #[test]
     fn issue_468_pty_title_progress_cursor_emit_only_on_change() {
         let mut term = Terminal::with_sink(20, 2, ColorDepth::TrueColor);
         let mut state = crate::AppState::new();

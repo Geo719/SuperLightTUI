@@ -408,6 +408,13 @@ pub trait Backend {
     fn owns_terminal_session(&self) -> bool {
         false
     }
+
+    /// Write the staged terminal metadata and clipboard payloads without
+    /// drawing. Called for the frame that quits, whose buffer is not shown.
+    #[doc(hidden)]
+    fn flush_effects(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Opaque per-session state that persists between frames.
