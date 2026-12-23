@@ -61,6 +61,64 @@ fn kitty_failed_output_invalidates_uploads() {
     assert!(String::from_utf8_lossy(&bytes).contains("a=t,"));
 }
 
+#[test]
+fn kitty_cleanup_on_a_shared_screen_deletes_only_own_images() {
+    let mut manager = KittyImageManager::for_shared_screen();
+    let mut bytes = Vec::new();
+    manager.delete_all(&mut bytes).unwrap();
+    assert!(bytes.is_empty(), "nothing uploaded, nothing to delete");
+
+    manager
+        .flush(&mut Vec::new(), &kitty_placements(2), 0)
+        .unwrap();
+    manager.delete_all(&mut bytes).unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=d,d=I,i=2,q=2\x1b\\"
+    );
+}
+
+#[test]
+fn kitty_cleanup_on_an_own_screen_deletes_every_image() {
+    // Also removes images the app placed itself through `raw_sequence`.
+    let mut bytes = Vec::new();
+    KittyImageManager::new().delete_all(&mut bytes).unwrap();
+    assert_eq!(bytes, b"\x1b_Ga=d,d=A,q=2\x1b\\");
+}
+
+#[test]
+fn kitty_failed_cleanup_on_a_shared_screen_is_repeated() {
+    /// Accepts this many writes, then fails.
+    struct FailsAfter(usize);
+    impl Write for FailsAfter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::other("injected"))?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    // Whichever write fails, cleanup asks for every image that may have
+    // reached the terminal.
+    let placements = kitty_placements(1);
+    for writes in 0..4 {
+        let mut manager = KittyImageManager::for_shared_screen();
+        if manager
+            .flush(&mut FailsAfter(writes), &placements, 0)
+            .is_ok()
+        {
+            assert!(manager.delete_all(&mut FailsAfter(0)).is_err());
+        }
+        let mut bytes = Vec::new();
+        manager.delete_all(&mut bytes).unwrap();
+        assert_eq!(bytes, b"\x1b_Ga=d,d=I,i=1,q=2\x1b\\", "{writes} writes");
+    }
+}
+
 /// Build `n` distinct 8x8 RGBA placements for kitty-flush golden tests.
 fn kitty_placements(n: usize) -> Vec<KittyPlacement> {
     (0..n)

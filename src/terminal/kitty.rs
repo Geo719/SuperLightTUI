@@ -14,6 +14,12 @@ use super::*;
 /// to minimize terminal I/O.
 pub(crate) struct KittyImageManager {
     next_id: u32,
+    /// Whether other programs' images can be on the same screen (inline mode
+    /// draws into the main screen). Cleanup then names its own image IDs.
+    shared_screen: bool,
+    /// IDs whose deletion was not written yet, kept so that cleanup after a
+    /// failed write asks for them again. Only used on a shared screen.
+    pending_deletes: Vec<u32>,
     /// content_hash → kitty image ID for uploaded images.
     pub(super) uploaded: HashMap<(u64, u32, u32), u32>,
     /// Previous frame's placements (for diff).
@@ -29,14 +35,25 @@ pub(crate) struct KittyImageManager {
 }
 
 impl KittyImageManager {
-    /// Construct a new image manager with no uploaded images.
+    /// Construct an image manager for a screen the app has to itself.
     pub(crate) fn new() -> Self {
         Self {
             next_id: 1,
+            shared_screen: false,
+            pending_deletes: Vec::new(),
             uploaded: HashMap::new(),
             prev_placements: Vec::new(),
             scratch_ids: smallvec::SmallVec::new(),
             scratch_hashes: smallvec::SmallVec::new(),
+        }
+    }
+
+    /// Construct an image manager for the main screen, where images of other
+    /// programs may be visible.
+    pub(crate) fn for_shared_screen() -> Self {
+        Self {
+            shared_screen: true,
+            ..Self::new()
         }
     }
 
@@ -105,8 +122,9 @@ impl KittyImageManager {
                 // Upload new image with zlib compression if available
                 let id = self.next_id;
                 self.next_id += 1;
-                self.upload_image(stdout, id, p)?;
+                // Recorded first, so cleanup after a failed upload covers it.
                 self.uploaded.insert(kitty_raster_key(p), id);
+                self.upload_image(stdout, id, p)?;
                 id
             };
 
@@ -211,12 +229,26 @@ impl KittyImageManager {
         Ok(())
     }
 
-    /// Delete all images from the terminal (used on drop/cleanup).
+    /// Delete the app's images from the terminal (used on drop/cleanup).
+    ///
+    /// A screen the app has to itself is cleared of every image. On a shared
+    /// screen `d=A` would also remove the images of other programs, so only
+    /// the uploaded IDs are deleted.
     pub(crate) fn delete_all(&mut self, stdout: &mut impl Write) -> io::Result<()> {
         // Even partial output can delete terminal data. Never reuse its IDs.
-        self.uploaded.clear();
         self.prev_placements.clear();
-        queue!(stdout, Print("\x1b_Ga=d,d=A,q=2\x1b\\"))
+        if !self.shared_screen {
+            self.uploaded.clear();
+            return queue!(stdout, Print("\x1b_Ga=d,d=A,q=2\x1b\\"));
+        }
+        self.pending_deletes
+            .extend(self.uploaded.drain().map(|(_, id)| id));
+        self.pending_deletes.sort_unstable();
+        for id in &self.pending_deletes {
+            queue!(stdout, Print(format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")))?;
+        }
+        self.pending_deletes.clear();
+        Ok(())
     }
 }
 

@@ -753,3 +753,17 @@ fn panic_and_suspend_restore_disable_the_active_mouse_mode_only() {
     let output = String::from_utf8(out).unwrap();
     assert_eq!(mouse_sequences(&output, 'l'), [1006, 1003, 1000]);
 }
+
+#[test]
+fn inline_cleanup_keeps_images_of_other_programs() {
+    let mut term = InlineTerminal::with_sink(40, 24, 3, 10);
+    term.graphics_support = GraphicsEmissionSupport {
+        real_terminal: true,
+        force_kitty: true,
+        ..term.graphics_support
+    };
+    term.write_scrollback(&["done".into()]).unwrap();
+    term.handle_resize_to(40, 30).unwrap();
+    let output = String::from_utf8(term.take_sink_bytes()).unwrap();
+    assert!(!output.contains("\x1b_Ga=d"), "{output:?}");
+}

@@ -668,7 +668,7 @@ impl InlineTerminal {
             color_depth,
             synchronized_output,
             theme_bg: None,
-            kitty_mgr: KittyImageManager::new(),
+            kitty_mgr: KittyImageManager::for_shared_screen(),
             graphics_support,
             run_buf: String::with_capacity(RUN_BUF_INITIAL_CAPACITY),
             last_flush_changed: true,
@@ -954,7 +954,7 @@ impl InlineTerminal {
             color_depth: ColorDepth::TrueColor,
             synchronized_output: true,
             theme_bg: None,
-            kitty_mgr: KittyImageManager::new(),
+            kitty_mgr: KittyImageManager::for_shared_screen(),
             graphics_support: GraphicsEmissionSupport {
                 real_terminal: false,
                 capabilities: Capabilities::default(),
